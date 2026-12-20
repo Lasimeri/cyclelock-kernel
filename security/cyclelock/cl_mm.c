@@ -15,6 +15,7 @@
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/leafops.h>
+#include <linux/memcontrol.h>
 #include <linux/mm.h>
 #include <linux/mmu_notifier.h>
 #include <linux/pagemap.h>
@@ -158,16 +159,18 @@ static void cl_record_hot_addr(struct cl_mm_ctx *ctx, unsigned long addr)
 }
 
 /*
- * Privatize a shared read-only file-backed page (e.g. ELF .text instructions)
- * into a process-exclusive anonymous folio and seal it IN-PLACE with CycleLock
+ * Privatize a shared page (either read-only file-backed ELF .text or a
+ * COW-shared anonymous page after fork() with mapcount > 1) into a
+ * process-exclusive anonymous folio and seal it IN-PLACE with CycleLock
  * ChaCha20-Poly1305 (SOFTLEAF_CYCLELOCK).
  */
-static int cl_privatize_and_seal_file_page(struct mm_struct *mm,
-					   struct cl_mm_ctx *ctx,
-					   struct vm_area_struct *vma,
-					   pmd_t *pmd, unsigned long addr,
-					   struct folio *old_folio,
-					   struct page *old_page)
+static int cl_cow_privatize_and_seal_page(struct mm_struct *mm,
+					  struct cl_mm_ctx *ctx,
+					  struct vm_area_struct *vma,
+					  pmd_t *pmd, unsigned long addr,
+					  struct folio *old_folio,
+					  struct page *old_page,
+					  bool was_anon)
 {
 	struct mmu_notifier_range range;
 	struct folio *new_folio;
@@ -188,6 +191,11 @@ static int cl_privatize_and_seal_file_page(struct mm_struct *mm,
 
 	new_folio = folio_alloc(GFP_HIGHUSER_MOVABLE, 0);
 	if (!new_folio) {
+		folio_put(old_folio);
+		return -ENOMEM;
+	}
+	if (mem_cgroup_charge(new_folio, mm, GFP_KERNEL)) {
+		folio_put(new_folio);
 		folio_put(old_folio);
 		return -ENOMEM;
 	}
@@ -220,7 +228,7 @@ static int cl_privatize_and_seal_file_page(struct mm_struct *mm,
 		goto out_abort;
 	}
 
-	/* Copy 4 KiB machine instructions / file bytes into exclusive anon folio */
+	/* Copy 4 KiB machine instructions / COW data into exclusive anon folio */
 	src_k = kmap_local_page(old_page);
 	dst_k = kmap_local_page(new_page);
 	memcpy(dst_k, src_k, PAGE_SIZE);
@@ -229,10 +237,12 @@ static int cl_privatize_and_seal_file_page(struct mm_struct *mm,
 	__folio_mark_uptodate(new_folio);
 	orig_pte = ptep_clear_flush(vma, addr, ptep);
 
-	/* Swap rmap & RSS counters atomically: file page -> exclusive anon page */
+	/* Swap rmap & exact RSS counters: file->anon updates both, anon->anon is net 0 */
 	folio_remove_rmap_pte(old_folio, old_page, vma);
-	dec_mm_counter(mm, mm_counter_file(old_folio));
-	inc_mm_counter(mm, MM_ANONPAGES);
+	if (!was_anon) {
+		dec_mm_counter(mm, mm_counter_file(old_folio));
+		inc_mm_counter(mm, MM_ANONPAGES);
+	}
 	folio_add_new_anon_rmap(new_folio, vma, addr, RMAP_EXCLUSIVE);
 	folio_add_lru(new_folio);
 
@@ -334,11 +344,20 @@ static int cl_seal_one_page(struct mm_struct *mm, struct cl_mm_ctx *ctx,
 			return 0;
 		}
 		pte_unmap_unlock(ptep, ptl);
-		return cl_privatize_and_seal_file_page(mm, ctx, vma, pmd, addr, folio, page);
+		return cl_cow_privatize_and_seal_page(mm, ctx, vma, pmd, addr, folio, page, false);
 	}
 
-	if (folio_test_large(folio) || folio_mapcount(folio) != 1 ||
-	    !PageAnonExclusive(page) || folio_test_writeback(folio) ||
+	/* Handle COW-shared anonymous pages (e.g. forked child sharing .text or data) via privatization */
+	if (folio_mapcount(folio) > 1 || !PageAnonExclusive(page)) {
+		if (!folio_try_get(folio)) {
+			pte_unmap_unlock(ptep, ptl);
+			return 0;
+		}
+		pte_unmap_unlock(ptep, ptl);
+		return cl_cow_privatize_and_seal_page(mm, ctx, vma, pmd, addr, folio, page, true);
+	}
+
+	if (folio_test_large(folio) || folio_test_writeback(folio) ||
 	    folio_test_swapcache(folio)) {
 		pte_unmap_unlock(ptep, ptl);
 		return 0;
@@ -550,27 +569,40 @@ static void cl_mm_seal_work_fn(struct work_struct *work)
 	mmput(mm);
 }
 
-void cl_mm_queue_seal(struct mm_struct *mm)
+bool cl_mm_try_stash_seal(struct mm_struct *mm)
 {
 	struct cl_mm_ctx *ctx = READ_ONCE(mm->cyclelock_mm);
 
 	if (!ctx || !cl_seal_wq)
-		return;
+		return false;
 	if (!(READ_ONCE(ctx->flags) & CL_FLAG_SEAL_ON_SCHED))
-		return;
+		return false;
 	if (time_before(jiffies, READ_ONCE(ctx->last_seal_jiffies) + msecs_to_jiffies(20)))
-		return;
+		return false;
 	if (atomic_cmpxchg(&ctx->seal_queued, 0, 1) != 0)
-		return;
+		return false;
 	if (!mmget_not_zero(mm)) {
 		atomic_set(&ctx->seal_queued, 0);
-		return;
+		return false;
 	}
-	if (!queue_work(cl_seal_wq, &ctx->seal_work)) {
-		atomic_set(&ctx->seal_queued, 0);
-		/* Cannot call mmput() from atomic sched context; use mmput_async() */
+	return true;
+}
+
+void cl_mm_dispatch_stashed_seal(struct mm_struct *mm)
+{
+	struct cl_mm_ctx *ctx = READ_ONCE(mm->cyclelock_mm);
+
+	if (!ctx || !cl_seal_wq || !queue_work(cl_seal_wq, &ctx->seal_work)) {
+		if (ctx)
+			atomic_set(&ctx->seal_queued, 0);
 		mmput_async(mm);
 	}
+}
+
+void cl_mm_queue_seal(struct mm_struct *mm)
+{
+	if (cl_mm_try_stash_seal(mm))
+		cl_mm_dispatch_stashed_seal(mm);
 }
 
 /* Core authenticated decrypt + present PTE restore helper (PTL + folio locked) */
@@ -602,10 +634,13 @@ static int cl_decrypt_and_restore_locked(struct vm_area_struct *vma,
 	mac_ok = cl_ct_memeq(calc_tag, meta->tag, 16);
 
 	if (unlikely(!mac_ok)) {
-		/* FAIL-CLOSED: wipe compromised RAM page immediately */
+		/* FAIL-CLOSED: wipe compromised RAM page immediately and release rmap/RSS cleanly */
 		memzero_explicit(kaddr, PAGE_SIZE);
 		kunmap_local(kaddr);
 		pte_clear(mm, addr, ptep);
+		dec_mm_counter(mm, MM_ANONPAGES);
+		folio_remove_rmap_pte(folio, page, vma);
+		folio_put(folio);
 		atomic64_dec(&ctx->sealed_pages);
 		atomic64_inc(&cl_stat_tamper_kills);
 		ctx->flags |= CL_FLAG_TAMPERED;

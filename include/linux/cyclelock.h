@@ -16,8 +16,11 @@ struct cl_mm_ctx;
 /* Per-syscall lockless ChaCha20 keystream draw for kernel stack randomization */
 u32 cyclelock_kstack_entropy(void);
 
-/* Per-context-switch execution step and dormant blackbox RAM seal trigger */
+/* Per-context-switch execution step and lockless dormant Blackbox stash */
 void cyclelock_sched_switch(struct task_struct *prev, struct task_struct *next);
+
+/* Post-rq-unlock workqueue dispatch for stashed Blackbox mm (called after finish_lock_switch) */
+void cyclelock_sched_post_switch(void);
 
 /* mm_struct lifecycle teardown (wipes keys, tags, and cancels seal work) */
 void cyclelock_mm_free(struct mm_struct *mm);
@@ -42,6 +45,10 @@ static inline u32 cyclelock_kstack_entropy(void)
 
 static inline void cyclelock_sched_switch(struct task_struct *prev,
 					  struct task_struct *next)
+{
+}
+
+static inline void cyclelock_sched_post_switch(void)
 {
 }
 

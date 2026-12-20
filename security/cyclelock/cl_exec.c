@@ -25,6 +25,7 @@ struct cl_cpu_state {
 };
 
 static DEFINE_PER_CPU(struct cl_cpu_state, cl_cpu_states);
+static DEFINE_PER_CPU(struct mm_struct *, cl_pending_seal_mm);
 static atomic_t cl_exec_ready = ATOMIC_INIT(0);
 
 static void cl_cpu_rekey_one(int cpu)
@@ -116,8 +117,9 @@ EXPORT_SYMBOL_GPL(cyclelock_kstack_entropy);
 
 /*
  * Called on EVERY context switch in kernel/sched/core.c:context_switch().
- * Runs with rq->lock held and IRQs disabled: strictly lockless, non-blocking,
- * O(1) fast path (~2 ns for non-blackbox tasks).
+ * Runs with rq->lock held and IRQs disabled: strictly lockless, ZERO wakeups,
+ * ZERO queue_work() calls. Only stashes a refcounted mm pointer per-CPU to be
+ * dispatched by cyclelock_sched_post_switch() AFTER finish_lock_switch(rq).
  */
 void cyclelock_sched_switch(struct task_struct *prev, struct task_struct *next)
 {
@@ -129,13 +131,27 @@ void cyclelock_sched_switch(struct task_struct *prev, struct task_struct *next)
 	st = raw_cpu_ptr(&cl_cpu_states);
 	st->sched_steps++;
 
-	/*
-	 * If prev is an active CycleLock Blackbox process leaving this CPU and
-	 * next does not share prev->mm, trigger asynchronous sealing of prev's
-	 * resident anonymous pages into SOFTLEAF_CYCLELOCK ChaCha20-Poly1305 RAM.
-	 */
-	if (prev->mm && prev->mm != next->mm && READ_ONCE(prev->mm->cyclelock_mm))
-		cl_mm_queue_seal(prev->mm);
+	if (prev->mm && prev->mm != next->mm &&
+	    READ_ONCE(prev->mm->cyclelock_mm) &&
+	    !raw_cpu_read(cl_pending_seal_mm)) {
+		if (cl_mm_try_stash_seal(prev->mm))
+			raw_cpu_write(cl_pending_seal_mm, prev->mm);
+	}
+}
+
+/*
+ * Called in kernel/sched/core.c:finish_task_switch() strictly AFTER
+ * finish_lock_switch(rq) has released rq->lock and re-enabled IRQs.
+ */
+void cyclelock_sched_post_switch(void)
+{
+	struct mm_struct *mm;
+
+	if (likely(!raw_cpu_read(cl_pending_seal_mm)))
+		return;
+	mm = this_cpu_xchg(cl_pending_seal_mm, NULL);
+	if (mm)
+		cl_mm_dispatch_stashed_seal(mm);
 }
 
 void cl_exec_get_totals(u64 *syscalls, u64 *scheds, u64 *kstack_draws)

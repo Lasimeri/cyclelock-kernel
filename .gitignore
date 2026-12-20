@@ -26,4 +26,5 @@ userspace/cyclelock-verify-tcc
 userspace/standalone_worker
 userspace/standalone_worker-tcc
 initramfs-kvm.cpio.gz
+initramfs-cachyos-vm.cpio.gz
 vmlinuz-*

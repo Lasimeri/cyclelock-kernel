@@ -137,6 +137,8 @@ extern atomic64_t cl_stat_active_mms;
 int  cl_mm_subsystem_init(void);
 struct cl_mm_ctx *cl_mm_ensure_ctx(struct mm_struct *mm, u32 flags, u32 window_pages);
 void cl_mm_queue_seal(struct mm_struct *mm);
+bool cl_mm_try_stash_seal(struct mm_struct *mm);
+void cl_mm_dispatch_stashed_seal(struct mm_struct *mm);
 int  cl_mm_seal_range(struct mm_struct *mm, unsigned long start, unsigned long len,
 		      u64 *sealed_out, u64 *skipped_out);
 int  cl_mm_rotate_epoch(struct mm_struct *mm, struct cyclelock_rotate_resp *resp);

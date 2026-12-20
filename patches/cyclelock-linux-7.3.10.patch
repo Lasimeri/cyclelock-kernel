@@ -173,7 +173,7 @@ index 74131c171..e57b07b1a 100644
  	mmu_notifier_subscriptions_init(mm);
  	mm_init_tlb_flush(mm);
 diff --git a/kernel/sched/core.c b/kernel/sched/core.c
-index c67e50417..77d9a005d 100644
+index c67e50417..363e48787 100644
 --- a/kernel/sched/core.c
 +++ b/kernel/sched/core.c
 @@ -9,6 +9,7 @@
@@ -184,7 +184,15 @@ index c67e50417..77d9a005d 100644
  #include <linux/highmem.h>
  #include <linux/hrtimer_api.h>
  #include <linux/ktime_api.h>
-@@ -5512,6 +5513,7 @@ context_switch(struct rq *rq, struct task_struct *prev,
+@@ -5416,6 +5417,7 @@ static struct rq *finish_task_switch(struct task_struct *prev)
+ 	finish_task(prev);
+ 	tick_nohz_task_switch();
+ 	finish_lock_switch(rq);
++	cyclelock_sched_post_switch();
+ 	finish_arch_post_lock_switch();
+ 	kcov_finish_switch(current);
+ 	/*
+@@ -5512,6 +5514,7 @@ context_switch(struct rq *rq, struct task_struct *prev,
  	__releases(__rq_lockp(rq))
  {
  	prepare_task_switch(rq, prev, next);
