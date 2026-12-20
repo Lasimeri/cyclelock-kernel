@@ -5,7 +5,10 @@ TCCFLAGS := -Wall -Werror -I../include
 
 .PHONY: all tcc clean
 
-all: cyclelockctl cyclelock-exec cyclelock-verify standalone_worker
+all: cyclelockctl cyclelock-exec cyclelock-verify standalone_worker cyclelock-vncview
+
+cyclelock-vncview: cyclelock-vncview.c
+	$(CC) $(CFLAGS) $< -o $@ -lSDL2
 
 cyclelockctl: cyclelockctl.c ../include/uapi/linux/cyclelock.h
 	$(CC) $(CFLAGS) $< -o $@

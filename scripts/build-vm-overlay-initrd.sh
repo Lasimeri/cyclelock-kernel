@@ -21,15 +21,18 @@ mkdir -p "${STAGE}"/{bin,sbin,lib,lib64,usr/lib,usr/local/bin,proc,sys,dev,lower
 
 cp -a "${BUSYBOX}" "${STAGE}/bin/busybox"
 chmod 755 "${STAGE}/bin/busybox"
-for cmd in sh ash mount umount mkdir sleep cat sed grep cp ln rm ls switch_root chmod mknod; do
+for cmd in sh ash mkdir sleep cat sed grep cp ln rm ls chmod mknod; do
   ln -sf busybox "${STAGE}/bin/${cmd}"
+done
+for ucmd in /usr/bin/mount /usr/bin/umount /usr/bin/switch_root; do
+  cp -a "${ucmd}" "${STAGE}/bin/$(basename "${ucmd}")"
 done
 
 cp -a "${REPO_DIR}/userspace/cyclelockctl" "${STAGE}/usr/local/bin/cyclelockctl"
 cp -a "${REPO_DIR}/userspace/cyclelock-exec" "${STAGE}/usr/local/bin/cyclelock-exec"
-chmod 755 "${STAGE}/usr/local/bin/cyclelockctl" "${STAGE}/usr/local/bin/cyclelock-exec"
+chmod 755 "${STAGE}"/bin/* "${STAGE}"/usr/local/bin/*
 
-for bin in "${STAGE}/bin/busybox" "${STAGE}/usr/local/bin/cyclelockctl" "${STAGE}/usr/local/bin/cyclelock-exec"; do
+for bin in "${STAGE}/bin/busybox" "${STAGE}/bin/mount" "${STAGE}/bin/umount" "${STAGE}/bin/switch_root" "${STAGE}/usr/local/bin/cyclelockctl" "${STAGE}/usr/local/bin/cyclelock-exec"; do
   ldd "$bin" | awk '{ for (i = 1; i <= NF; i++) if ($i ~ /^\//) print $i }' | while read -r lib; do
     if [ -e "$lib" ]; then
       real="$(readlink -f "$lib")"

@@ -25,6 +25,9 @@ userspace/cyclelock-verify
 userspace/cyclelock-verify-tcc
 userspace/standalone_worker
 userspace/standalone_worker-tcc
+userspace/cyclelock-vncview
+userspace/cyclelock-vncview-tcc
 initramfs-kvm.cpio.gz
 initramfs-cachyos-vm.cpio.gz
+initramfs-cachyos-live.cpio.gz
 vmlinuz-*
