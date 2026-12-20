@@ -1,0 +1,27 @@
+# Upstream kernel source and build trees (never committed; minimal-diff repo only)
+linux-*/
+*.tar.xz
+*.tar.gz
+*.tar.zst
+*.img
+*.qcow2
+*.raw
+build/
+pkg/
+src/
+*.o
+*.ko
+*.a
+*.so
+*.mod
+*.symvers
+*.order
+*.cmd
+userspace/cyclelockctl
+userspace/cyclelockctl-tcc
+userspace/cyclelock-exec
+userspace/cyclelock-exec-tcc
+userspace/cyclelock-verify
+userspace/cyclelock-verify-tcc
+initramfs-kvm.cpio.gz
+vmlinuz-*
