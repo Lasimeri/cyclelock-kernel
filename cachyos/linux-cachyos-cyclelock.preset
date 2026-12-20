@@ -1,0 +1,9 @@
+# mkinitcpio preset file for the 'linux-cachyos-cyclelock' boot option
+
+ALL_kver="/boot/vmlinuz-linux-cachyos-cyclelock"
+
+PRESETS=('default' 'fallback')
+
+default_image="/boot/initramfs-linux-cachyos-cyclelock.img"
+fallback_image="/boot/initramfs-linux-cachyos-cyclelock-fallback.img"
+fallback_options="-S autodetect"

@@ -1,0 +1,105 @@
+# Maintainer: Lasimeri <217267696+Lasimeri@users.noreply.github.com>
+# CachyOS selectable boot kernel package: linux-cachyos-cyclelock
+# Installs alongside stock linux-cachyos without replacing it; GRUB displays
+# "CachyOS Linux (CycleLock 7.3.10)" as an independent boot option.
+
+pkgbase=linux-cachyos-cyclelock
+pkgname=("$pkgbase" "$pkgbase-headers")
+pkgver=7.3.10
+pkgrel=1
+pkgdesc='Linux 7.3.10 with minimal-diff CycleLock (ARAKM v2 + real-time ChaCha20-Poly1305/SHA3-512 process & memory encryption) for CachyOS'
+url='https://github.com/Lasimeri/cyclelock-kernel'
+arch=('x86_64')
+license=('GPL-2.0-only')
+makedepends=('bc' 'cpio' 'gettext' 'libelf' 'pahole' 'perl' 'tar' 'xz' 'zstd')
+options=('!debug' '!strip')
+
+# Point _cyclelock_repo at your local clone of https://github.com/Lasimeri/cyclelock-kernel
+: "${_cyclelock_repo:=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+# Set _localmodcfg=yes to build only modules loaded on the target host (much faster)
+: "${_localmodcfg:=no}"
+
+source=(
+  "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-${pkgver}.tar.xz"
+)
+sha256sums=('SKIP')
+
+prepare() {
+  cd "linux-${pkgver}"
+
+  echo "Setting CycleLock localversion..."
+  echo "-${pkgrel}-cachyos-cyclelock" > localversion.10-pkgrel
+
+  echo "Installing self-contained security/cyclelock/ subsystem and public headers..."
+  cp -a "${_cyclelock_repo}/include/linux/cyclelock.h" include/linux/cyclelock.h
+  cp -a "${_cyclelock_repo}/include/uapi/linux/cyclelock.h" include/uapi/linux/cyclelock.h
+  rm -rf security/cyclelock
+  cp -a "${_cyclelock_repo}/security/cyclelock" security/cyclelock
+
+  echo "Applying minimal surgical core kernel patch (<100 lines across 12 files)..."
+  patch -Np1 < "${_cyclelock_repo}/patches/cyclelock-linux-${pkgver}.patch"
+
+  if [ -r /proc/config.gz ]; then
+    echo "Inheriting live CachyOS kernel config from /proc/config.gz..."
+    zcat /proc/config.gz > .config
+  else
+    make x86_64_defconfig
+  fi
+
+  echo "Applying CycleLock hardening & zero-AES encryption Kconfig fragment..."
+  scripts/kconfig/merge_config.sh -m .config "${_cyclelock_repo}/cachyos/config.cyclelock"
+
+  if [ "${_localmodcfg}" = "yes" ]; then
+    yes "" | make localmodconfig
+  else
+    make olddefconfig
+  fi
+
+  make -s kernelrelease > version
+}
+
+build() {
+  cd "linux-${pkgver}"
+  make -j"$(nproc)" all
+  make -C "${_cyclelock_repo}/userspace" all
+}
+
+package_linux-cachyos-cyclelock() {
+  pkgdesc="The ${pkgdesc} kernel and modules"
+  depends=('coreutils' 'initramfs' 'kmod')
+  optdepends=('wireless-regdb: to set the correct wireless channels of your country'
+              'linux-firmware: firmware images needed for some devices')
+
+  cd "linux-${pkgver}"
+  local kernver="$(<version)"
+  local modulesdir="${pkgdir}/usr/lib/modules/${kernver}"
+
+  install -Dm644 "$(make -s image_name)" "${modulesdir}/vmlinuz"
+  echo "${pkgbase}" | install -Dm644 /dev/stdin "${modulesdir}/pkgbase"
+
+  make INSTALL_MOD_PATH="${pkgdir}/usr" INSTALL_MOD_STRIP=1 DEPMOD=/doesnt/exist modules_install
+  rm -f "${modulesdir}/build"
+
+  install -Dm644 "${_cyclelock_repo}/cachyos/linux-cachyos-cyclelock.preset" \
+    "${pkgdir}/etc/mkinitcpio.d/${pkgbase}.preset"
+
+  install -Dm755 "${_cyclelock_repo}/userspace/cyclelockctl" "${pkgdir}/usr/bin/cyclelockctl"
+  install -Dm755 "${_cyclelock_repo}/userspace/cyclelock-exec" "${pkgdir}/usr/bin/cyclelock-exec"
+}
+
+package_linux-cachyos-cyclelock-headers() {
+  pkgdesc="Headers and scripts for building modules for ${pkgbase}"
+  depends=('pahole')
+
+  cd "linux-${pkgver}"
+  local builddir="${pkgdir}/usr/lib/modules/$(<version)/build"
+
+  install -Dt "$builddir" -m644 .config Makefile Module.symvers System.map version vmlinux
+  install -Dt "$builddir/kernel" -m644 kernel/Makefile
+  install -Dt "$builddir/arch/x86" -m644 arch/x86/Makefile
+  cp -t "$builddir" -a scripts
+  cp -t "$builddir" -a include
+  cp -t "$builddir/arch/x86" -a arch/x86/include
+  install -Dt "$builddir/arch/x86/kernel" -m644 arch/x86/kernel/asm-offsets.s
+  install -Dt "$builddir/include/uapi/linux" -m644 include/uapi/linux/cyclelock.h
+}

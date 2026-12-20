@@ -1,0 +1,337 @@
+diff --git a/include/linux/leafops.h b/include/linux/leafops.h
+index 4c1476ae3..6b7c347cb 100644
+--- a/include/linux/leafops.h
++++ b/include/linux/leafops.h
+@@ -32,6 +32,8 @@ enum softleaf_type {
+ 	SOFTLEAF_HWPOISON,
+ 	/* Marker types. */
+ 	SOFTLEAF_MARKER,
++	/* CycleLock encrypted page type. */
++	SOFTLEAF_CYCLELOCK,
+ };
+ 
+ /**
+@@ -192,6 +194,10 @@ static inline enum softleaf_type softleaf_type(softleaf_t entry)
+ #endif
+ 	case SWP_PTE_MARKER:
+ 		return SOFTLEAF_MARKER;
++#ifdef CONFIG_SECURITY_CYCLELOCK
++	case SWP_CYCLELOCK:
++		return SOFTLEAF_CYCLELOCK;
++#endif
+ 	}
+ 
+ 	/* Unknown entry type. */
+@@ -328,6 +334,22 @@ static inline bool softleaf_is_marker(softleaf_t entry)
+ 	return softleaf_type(entry) == SOFTLEAF_MARKER;
+ }
+ 
++static inline bool softleaf_is_cyclelock(softleaf_t entry)
++{
++#ifdef CONFIG_SECURITY_CYCLELOCK
++	return softleaf_type(entry) == SOFTLEAF_CYCLELOCK;
++#else
++	return false;
++#endif
++}
++
++#ifdef CONFIG_SECURITY_CYCLELOCK
++static inline softleaf_t make_cyclelock_entry(struct page *page)
++{
++	return swp_entry(SWP_CYCLELOCK, page_to_pfn(page));
++}
++#endif
++
+ /**
+  * softleaf_to_marker() - Obtain marker associated with leaf entry.
+  * @entry: Leaf entry, softleaf_is_marker(@entry) must return true.
+@@ -365,6 +387,8 @@ static inline bool softleaf_has_pfn(softleaf_t entry)
+ 		return true;
+ 	if (softleaf_is_hwpoison(entry))
+ 		return true;
++	if (softleaf_is_cyclelock(entry))
++		return true;
+ 
+ 	return false;
+ }
+diff --git a/include/linux/mm_types.h b/include/linux/mm_types.h
+index 3f2a7a0d3..9908c5398 100644
+--- a/include/linux/mm_types.h
++++ b/include/linux/mm_types.h
+@@ -1424,6 +1424,9 @@ struct mm_struct {
+ #ifdef CONFIG_MM_ID
+ 		mm_id_t mm_id;
+ #endif /* CONFIG_MM_ID */
++#ifdef CONFIG_SECURITY_CYCLELOCK
++		struct cl_mm_ctx *cyclelock_mm;
++#endif /* CONFIG_SECURITY_CYCLELOCK */
+ 	} __randomize_layout;
+ 
+ 	/*
+diff --git a/include/linux/randomize_kstack.h b/include/linux/randomize_kstack.h
+index d8b939f50..310856348 100644
+--- a/include/linux/randomize_kstack.h
++++ b/include/linux/randomize_kstack.h
+@@ -7,6 +7,9 @@
+ #include <linux/jump_label.h>
+ #include <linux/percpu-defs.h>
+ #include <linux/prandom.h>
++#ifdef CONFIG_SECURITY_CYCLELOCK
++#include <linux/cyclelock.h>
++#endif
+ 
+ DECLARE_STATIC_KEY_MAYBE(CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT,
+ 			 randomize_kstack_offset);
+@@ -55,6 +58,9 @@ static __always_inline u32 get_kstack_offset(void)
+ 
+ 	state = &get_cpu_var(kstack_rnd_state);
+ 	rnd = prandom_u32_state(state);
++#ifdef CONFIG_SECURITY_CYCLELOCK
++	rnd ^= cyclelock_kstack_entropy();
++#endif
+ 	put_cpu_var(kstack_rnd_state);
+ 
+ 	return rnd;
+@@ -89,6 +95,8 @@ do {										\
+ 	if (static_branch_maybe(CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT,		\
+ 				&randomize_kstack_offset)) {			\
+ 		u32 offset = prandom_u32_state(raw_cpu_ptr(&kstack_rnd_state));	\
++		if (IS_ENABLED(CONFIG_SECURITY_CYCLELOCK))			\
++			offset ^= cyclelock_kstack_entropy();			\
+ 		u8 *ptr = __kstack_alloca(KSTACK_OFFSET_MAX(offset));		\
+ 		/* Keep allocation even after "ptr" loses scope. */		\
+ 		asm volatile("" :: "r"(ptr) : "memory");			\
+diff --git a/include/linux/swap.h b/include/linux/swap.h
+index 576b2552d..044ae493d 100644
+--- a/include/linux/swap.h
++++ b/include/linux/swap.h
+@@ -56,6 +56,15 @@ static inline int current_is_kswapd(void)
+ #define SWP_PTE_MARKER     (MAX_SWAPFILES + SWP_HWPOISON_NUM + \
+ 			    SWP_MIGRATION_NUM + SWP_DEVICE_NUM)
+ 
++#ifdef CONFIG_SECURITY_CYCLELOCK
++#define SWP_CYCLELOCK_NUM 1
++#define SWP_CYCLELOCK     (MAX_SWAPFILES + SWP_HWPOISON_NUM + \
++			   SWP_MIGRATION_NUM + SWP_DEVICE_NUM + \
++			   SWP_PTE_MARKER_NUM)
++#else
++#define SWP_CYCLELOCK_NUM 0
++#endif
++
+ /*
+  * Unaddressable device memory support. See include/linux/hmm.h and
+  * Documentation/mm/hmm.rst. Short description is we need struct pages for
+@@ -108,7 +117,7 @@ static inline int current_is_kswapd(void)
+ #define MAX_SWAPFILES \
+ 	((1 << MAX_SWAPFILES_SHIFT) - SWP_DEVICE_NUM - \
+ 	SWP_MIGRATION_NUM - SWP_HWPOISON_NUM - \
+-	SWP_PTE_MARKER_NUM)
++	SWP_PTE_MARKER_NUM - SWP_CYCLELOCK_NUM)
+ 
+ /*
+  * Magic header for a swap area. The first part of the union is
+diff --git a/include/uapi/linux/lsm.h b/include/uapi/linux/lsm.h
+index 938593dfd..14b6f3fd4 100644
+--- a/include/uapi/linux/lsm.h
++++ b/include/uapi/linux/lsm.h
+@@ -65,6 +65,7 @@ struct lsm_ctx {
+ #define LSM_ID_IMA		111
+ #define LSM_ID_EVM		112
+ #define LSM_ID_IPE		113
++#define LSM_ID_CYCLELOCK	114
+ 
+ /*
+  * LSM_ATTR_XXX definitions identify different LSM attributes
+diff --git a/kernel/fork.c b/kernel/fork.c
+index 74131c171..e57b07b1a 100644
+--- a/kernel/fork.c
++++ b/kernel/fork.c
+@@ -52,6 +52,7 @@
+ #include <linux/cpu.h>
+ #include <linux/cgroup.h>
+ #include <linux/security.h>
++#include <linux/cyclelock.h>
+ #include <linux/hugetlb.h>
+ #include <linux/seccomp.h>
+ #include <linux/swap.h>
+@@ -739,6 +740,7 @@ void __mmdrop(struct mm_struct *mm)
+ 	mm_pasid_drop(mm);
+ 	mm_destroy_cid(mm);
+ 	percpu_counter_destroy_many(mm->rss_stat, NR_MM_COUNTERS);
++	cyclelock_mm_free(mm);
+ 
+ 	free_mm(mm);
+ }
+@@ -1093,6 +1095,9 @@ static struct mm_struct *mm_init(struct mm_struct *mm, struct task_struct *p)
+ 	mm_init_aio(mm);
+ 	mm_init_owner(mm, p);
+ 	mm_pasid_init(mm);
++#ifdef CONFIG_SECURITY_CYCLELOCK
++	mm->cyclelock_mm = NULL;
++#endif
+ 	RCU_INIT_POINTER(mm->exe_file, NULL);
+ 	mmu_notifier_subscriptions_init(mm);
+ 	mm_init_tlb_flush(mm);
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index c67e50417..77d9a005d 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -9,6 +9,7 @@
+  */
+ #define INSTANTIATE_EXPORTED_MIGRATE_DISABLE
+ #include <linux/sched.h>
++#include <linux/cyclelock.h>
+ #include <linux/highmem.h>
+ #include <linux/hrtimer_api.h>
+ #include <linux/ktime_api.h>
+@@ -5512,6 +5513,7 @@ context_switch(struct rq *rq, struct task_struct *prev,
+ 	__releases(__rq_lockp(rq))
+ {
+ 	prepare_task_switch(rq, prev, next);
++	cyclelock_sched_switch(prev, next);
+ 
+ 	/*
+ 	 * For paravirt, this is coupled with an exit in switch_to to
+diff --git a/mm/memory.c b/mm/memory.c
+index 082cbf844..a61d55918 100644
+--- a/mm/memory.c
++++ b/mm/memory.c
+@@ -61,6 +61,7 @@
+ #include <linux/memcontrol.h>
+ #include <linux/mmu_notifier.h>
+ #include <linux/leafops.h>
++#include <linux/cyclelock.h>
+ #include <linux/elf.h>
+ #include <linux/gfp.h>
+ #include <linux/migrate.h>
+@@ -1092,6 +1093,10 @@ copy_nonpresent_pte(struct mm_struct *dst_mm, struct mm_struct *src_mm,
+ 		if (try_restore_exclusive_pte(src_vma, addr, src_pte, orig_pte))
+ 			return -EBUSY;
+ 		return -ENOENT;
++	} else if (softleaf_is_cyclelock(entry)) {
++		if (cyclelock_restore_pte(src_vma, addr, src_pte, orig_pte))
++			return -EBUSY;
++		return -ENOENT;
+ 	} else if (softleaf_is_marker(entry)) {
+ 		pte_marker marker = copy_pte_marker(entry, dst_vma);
+ 
+@@ -1889,12 +1894,15 @@ static inline int zap_nonpresent_ptes(struct mmu_gather *tlb,
+ 	*any_skipped = true;
+ 	entry = softleaf_from_pte(ptent);
+ 	if (softleaf_is_device_private(entry) ||
+-	    softleaf_is_device_exclusive(entry)) {
++	    softleaf_is_device_exclusive(entry) ||
++	    softleaf_is_cyclelock(entry)) {
+ 		struct page *page = softleaf_to_page(entry);
+ 		struct folio *folio = page_folio(page);
+ 
+ 		if (unlikely(!should_zap_folio(details, folio)))
+ 			return 1;
++		if (softleaf_is_cyclelock(entry))
++			cyclelock_zap_page(vma->vm_mm, addr, page);
+ 		/*
+ 		 * Both device private/exclusive mappings should only
+ 		 * work with anonymous page so far, so we don't need to
+@@ -4966,6 +4974,9 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
+ 		} else if (softleaf_is_device_exclusive(entry)) {
+ 			vmf->page = softleaf_to_page(entry);
+ 			ret = remove_device_exclusive_entry(vmf);
++		} else if (softleaf_is_cyclelock(entry)) {
++			vmf->page = softleaf_to_page(entry);
++			ret = cyclelock_handle_fault(vmf);
+ 		} else if (softleaf_is_device_private(entry)) {
+ 			if (vmf->flags & FAULT_FLAG_VMA_LOCK) {
+ 				/*
+diff --git a/mm/page_vma_mapped.c b/mm/page_vma_mapped.c
+index 67c8039e9..097cf311f 100644
+--- a/mm/page_vma_mapped.c
++++ b/mm/page_vma_mapped.c
+@@ -69,7 +69,8 @@ static bool map_pte(struct page_vma_mapped_walk *pvmw, pmd_t *pmdvalp,
+ 		 */
+ 		entry = softleaf_from_pte(ptent);
+ 		if (!softleaf_is_device_private(entry) &&
+-		    !softleaf_is_device_exclusive(entry))
++		    !softleaf_is_device_exclusive(entry) &&
++		    !softleaf_is_cyclelock(entry))
+ 			return false;
+ 	}
+ 	spin_lock(*ptlp);
+@@ -129,7 +130,8 @@ static bool check_pte(struct page_vma_mapped_walk *pvmw, unsigned long pte_nr)
+ 
+ 		/* Handle un-addressable ZONE_DEVICE memory */
+ 		if (!softleaf_is_device_private(entry) &&
+-		    !softleaf_is_device_exclusive(entry))
++		    !softleaf_is_device_exclusive(entry) &&
++		    !softleaf_is_cyclelock(entry))
+ 			return false;
+ 
+ 		pfn = softleaf_to_pfn(entry);
+diff --git a/mm/rmap.c b/mm/rmap.c
+index 9adc5b666..8502f2674 100644
+--- a/mm/rmap.c
++++ b/mm/rmap.c
+@@ -2313,6 +2313,11 @@ static bool try_to_unmap_one(struct folio *folio, struct vm_area_struct *vma,
+ 			 */
+ 			const softleaf_t entry = softleaf_from_pte(pteval);
+ 
++			if (softleaf_is_cyclelock(entry)) {
++				page_vma_mapped_walk_done(&pvmw);
++				ret = false;
++				break;
++			}
+ 			pfn = softleaf_to_pfn(entry);
+ 		}
+ 
+@@ -2565,6 +2570,11 @@ static bool try_to_migrate_one(struct folio *folio, struct vm_area_struct *vma,
+ 			 */
+ 			const softleaf_t entry = softleaf_from_pte(pteval);
+ 
++			if (softleaf_is_cyclelock(entry)) {
++				page_vma_mapped_walk_done(&pvmw);
++				ret = false;
++				break;
++			}
+ 			pfn = softleaf_to_pfn(entry);
+ 			VM_WARN_ON_FOLIO(folio_test_hugetlb(folio), folio);
+ 		}
+diff --git a/security/Kconfig b/security/Kconfig
+index f7bf6cdc6..4d53c1002 100644
+--- a/security/Kconfig
++++ b/security/Kconfig
+@@ -228,6 +228,7 @@ source "security/safesetid/Kconfig"
+ source "security/lockdown/Kconfig"
+ source "security/landlock/Kconfig"
+ source "security/ipe/Kconfig"
++source "security/cyclelock/Kconfig"
+ 
+ source "security/integrity/Kconfig"
+ 
+@@ -268,11 +269,11 @@ endchoice
+ config LSM
+ 	string "Ordered list of enabled LSMs"
+ 	depends on SECURITY
+-	default "landlock,lockdown,yama,loadpin,safesetid,smack,selinux,tomoyo,apparmor,ipe,bpf" if DEFAULT_SECURITY_SMACK
+-	default "landlock,lockdown,yama,loadpin,safesetid,apparmor,selinux,smack,tomoyo,ipe,bpf" if DEFAULT_SECURITY_APPARMOR
+-	default "landlock,lockdown,yama,loadpin,safesetid,tomoyo,ipe,bpf" if DEFAULT_SECURITY_TOMOYO
+-	default "landlock,lockdown,yama,loadpin,safesetid,ipe,bpf" if DEFAULT_SECURITY_DAC
+-	default "landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,ipe,bpf"
++	default "cyclelock,landlock,lockdown,yama,loadpin,safesetid,smack,selinux,tomoyo,apparmor,ipe,bpf" if DEFAULT_SECURITY_SMACK
++	default "cyclelock,landlock,lockdown,yama,loadpin,safesetid,apparmor,selinux,smack,tomoyo,ipe,bpf" if DEFAULT_SECURITY_APPARMOR
++	default "cyclelock,landlock,lockdown,yama,loadpin,safesetid,tomoyo,ipe,bpf" if DEFAULT_SECURITY_TOMOYO
++	default "cyclelock,landlock,lockdown,yama,loadpin,safesetid,ipe,bpf" if DEFAULT_SECURITY_DAC
++	default "cyclelock,landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,apparmor,ipe,bpf"
+ 	help
+ 	  A comma-separated list of LSMs, in initialization order.
+ 	  Any LSMs left off this list, except for those with order
+diff --git a/security/Makefile b/security/Makefile
+index 4601230ba..7dc34c31d 100644
+--- a/security/Makefile
++++ b/security/Makefile
+@@ -26,6 +26,7 @@ obj-$(CONFIG_CGROUPS)			+= device_cgroup.o
+ obj-$(CONFIG_BPF_LSM)			+= bpf/
+ obj-$(CONFIG_SECURITY_LANDLOCK)		+= landlock/
+ obj-$(CONFIG_SECURITY_IPE)		+= ipe/
++obj-$(CONFIG_SECURITY_CYCLELOCK)	+= cyclelock/
+ 
+ # Object integrity file lists
+ obj-$(CONFIG_INTEGRITY)			+= integrity/

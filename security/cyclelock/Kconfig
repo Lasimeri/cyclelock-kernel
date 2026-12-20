@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config SECURITY_CYCLELOCK
+	bool "CycleLock Active-Silicon RNG and Real-Time Process Memory Encryption LSM"
+	depends on SECURITY && X86_64 && MMU
+	default y
+	help
+	  Integrates ARAKM v2 active-silicon RNG keying (NIST SP 800-90B health
+	  gate, Extended Binary Golay [24,12,8] fuzzy hardware binding, FIPS 202
+	  SHA3-512 ratcheting) and CycleLock real-time ChaCha20-Poly1305 process
+	  memory encryption (SOFTLEAF_CYCLELOCK authenticated page sealing) into
+	  Linux execution boundaries without AES-256 or mass kernel changes.
+
+config SECURITY_CYCLELOCK_AVX2
+	bool "Enable FPU-guarded AVX2 8-block ChaCha20 acceleration in CycleLock"
+	depends on SECURITY_CYCLELOCK && X86_64
+	default y
+	help
+	  Uses 8-block (512 B/iter) AVX2 ChaCha20 inside kernel_fpu_begin/end()
+	  sections on CPUs reporting X86_FEATURE_AVX2, falling back to scalar
+	  ChaCha20 automatically when AVX2 or FPU context is unavailable.
+
+config SECURITY_CYCLELOCK_DEFAULT_BLACKBOX
+	bool "Auto-enroll all new userspace processes into CycleLock Blackbox mode"
+	depends on SECURITY_CYCLELOCK
+	default n
+	help
+	  When enabled, every execve() automatically enrolls the target process
+	  into CycleLock Blackbox RAM encryption and ptrace/coredump isolation.
+	  Can always be overridden at boot with cyclelock.mode=optin or
+	  cyclelock.mode=all.
+
+config SECURITY_CYCLELOCK_SELFTEST
+	bool "Allow CycleLock physical RAM audit and Poly1305 bitflip tamper test ioctls"
+	depends on SECURITY_CYCLELOCK
+	default y
+	help
+	  Exposes CYCLELOCK_IOC_AUDIT_PAGE and CYCLELOCK_IOC_INJECT_BITFLIP on
+	  /dev/cyclelock (restricted to owning process / CAP_SYS_ADMIN) so
+	  blackbox RAM ciphertext entropy and Poly1305 tamper-kill enforcement
+	  can be verified empirically on live silicon or KVM.
