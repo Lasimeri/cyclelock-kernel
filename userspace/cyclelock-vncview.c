@@ -382,6 +382,7 @@ int main(int argc, char **argv)
 								tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
 											SDL_TEXTUREACCESS_STREAMING, fb_w, fb_h);
 								SDL_SetWindowSize(win, fb_w, fb_h);
+								send_fb_req(fd, 0, fb_w, fb_h);
 							}
 						} else if (enc == 0) { /* Raw */
 							size_t row_bytes = (size_t)rw * 4U;
@@ -399,7 +400,7 @@ int main(int argc, char **argv)
 								}
 							}
 							free(row);
-						} else if (enc == 1) { /* CopyRect */
+						} else if (enc == 1) { /* CopyRect (critical for fbcon scroll!) */
 							uint8_t cr[4];
 							uint16_t sx, sy;
 
@@ -408,7 +409,27 @@ int main(int argc, char **argv)
 								break;
 							}
 							sx = be16(cr); sy = be16(cr + 2);
-							(void)sx; (void)sy;
+							if ((uint32_t)sx + rw <= fb_w && (uint32_t)sy + rhg <= fb_h &&
+							    (uint32_t)rx + rw <= fb_w && (uint32_t)ry + rhg <= fb_h) {
+								size_t row_bytes = (size_t)rw * 4U;
+								uint8_t *tmp = malloc((size_t)rhg * row_bytes);
+
+								if (tmp) {
+									uint16_t y;
+
+									for (y = 0; y < rhg; y++) {
+										memcpy(tmp + (size_t)y * row_bytes,
+										       fb + ((size_t)(sy + y) * fb_w + sx) * 4U,
+										       row_bytes);
+									}
+									for (y = 0; y < rhg; y++) {
+										memcpy(fb + ((size_t)(ry + y) * fb_w + rx) * 4U,
+										       tmp + (size_t)y * row_bytes,
+										       row_bytes);
+									}
+									free(tmp);
+								}
+							}
 						}
 					}
 					SDL_UpdateTexture(tex, NULL, fb, (int)fb_w * 4);

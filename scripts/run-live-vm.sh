@@ -25,9 +25,9 @@ done
 [ -x "${VIEWER}" ] || gcc -O2 -Wall -Wextra -Werror "${REPO_DIR}/userspace/cyclelock-vncview.c" -o "${VIEWER}" -lSDL2
 [ -f "${INITRD}" ] && [ -f "${DISK_IMG}" ] || "${REPO_DIR}/scripts/build-vm-live-disk-initrd.sh"
 
-# Clean any prior instance on VNC port 5959
-pkill -f "vnc 127.0.0.1:${VNC_DISP}" 2>/dev/null || true
-pkill -f "cyclelock-vncview 127.0.0.1 ${VNC_PORT}" 2>/dev/null || true
+# Clean any prior instance on VNC port 5959 without matching this shell
+pkill -f "[v]nc 127.0.0.1:${VNC_DISP}" 2>/dev/null || true
+pkill -f "[c]yclelock-vncview 127.0.0.1 ${VNC_PORT}" 2>/dev/null || true
 sleep 0.3
 
 rm -f "${SERIAL_LOG}"
@@ -43,7 +43,7 @@ qemu-system-x86_64 \
   -numa node,memdev=clmem \
   -kernel "${BZIMAGE}" \
   -initrd "${INITRD}" \
-  -append "console=tty0 console=ttyS0,115200 video=1280x800 cyclelock.mode=${CL_MODE} cyclelock.lockdown=${CL_LOCKDOWN} cyclelock.reseed_ms=2000 cyclelock.window_pages=64 systemd.unit=multi-user.target" \
+  -append "console=ttyS0,115200 console=tty0 video=1280x800 cyclelock.mode=${CL_MODE} cyclelock.lockdown=${CL_LOCKDOWN} cyclelock.reseed_ms=2000 cyclelock.window_pages=64 systemd.unit=multi-user.target" \
   -drive "file=${DISK_IMG},format=raw,if=virtio,cache=unsafe" \
   -virtfs "local,id=hostroot,path=/,mount_tag=hostroot,security_model=none,readonly=on" \
   -vga std \
