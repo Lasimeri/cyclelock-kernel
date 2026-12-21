@@ -7,6 +7,7 @@ linux-*/
 *.qcow2
 *.raw
 build/
+dist/
 pkg/
 src/
 *.o
@@ -27,6 +28,8 @@ userspace/standalone_worker
 userspace/standalone_worker-tcc
 userspace/cyclelock-vncview
 userspace/cyclelock-vncview-tcc
+userspace/cyclelock-vm-ctl
+userspace/cyclelock-vm-ctl-tcc
 initramfs-kvm.cpio.gz
 initramfs-cachyos-vm.cpio.gz
 initramfs-cachyos-live.cpio.gz

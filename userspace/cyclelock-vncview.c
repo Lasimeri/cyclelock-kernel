@@ -168,6 +168,87 @@ static uint32_t sdl_key_to_x11(SDL_Keysym ks)
 	}
 }
 
+static void send_key(int fd, uint32_t xkey, uint8_t down)
+{
+	uint8_t km[8];
+
+	km[0] = 4; /* KeyEvent */
+	km[1] = down;
+	km[2] = 0;
+	km[3] = 0;
+	put_be32(km + 4, xkey);
+	write_exact(fd, km, sizeof(km));
+}
+
+static void release_guest_modifiers(int fd)
+{
+	static const uint32_t mods[] = {
+		0xffe1, 0xffe2, /* L/R Shift */
+		0xffe3, 0xffe4, /* L/R Ctrl */
+		0xffe9, 0xffea, /* L/R Alt */
+		0xffeb, 0xffec  /* L/R Super */
+	};
+	size_t i;
+
+	for (i = 0; i < sizeof(mods) / sizeof(mods[0]); i++)
+		send_key(fd, mods[i], 0);
+}
+
+static void send_client_cut_text(int fd, const char *text, size_t len)
+{
+	uint8_t hdr[8];
+
+	if (!text || len == 0)
+		return;
+	if (len > 65536)
+		len = 65536;
+	hdr[0] = 6; /* ClientCutText */
+	hdr[1] = 0;
+	hdr[2] = 0;
+	hdr[3] = 0;
+	put_be32(hdr + 4, (uint32_t)len);
+	write_exact(fd, hdr, sizeof(hdr));
+	write_exact(fd, text, len);
+}
+
+static int char_needs_shift(unsigned char c)
+{
+	if (c >= 'A' && c <= 'Z')
+		return 1;
+	switch (c) {
+	case '~': case '!': case '@': case '#': case '$': case '%': case '^':
+	case '&': case '*': case '(': case ')': case '_': case '+': case '{':
+	case '}': case '|': case ':': case '"': case '<': case '>': case '?':
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+static void inject_ascii_char(int fd, unsigned char c)
+{
+	uint32_t xkey = 0;
+	int shifted = 0;
+
+	if (c == '\n' || c == '\r') {
+		xkey = 0xff0d;
+	} else if (c == '\t') {
+		xkey = 0xff09;
+	} else if (c >= 0x20 && c <= 0x7e) {
+		xkey = (uint32_t)c;
+		shifted = char_needs_shift(c);
+	} else {
+		return;
+	}
+
+	if (shifted)
+		send_key(fd, 0xffe1, 1);
+	send_key(fd, xkey, 1);
+	send_key(fd, xkey, 0);
+	if (shifted)
+		send_key(fd, 0xffe1, 0);
+}
+
 static void send_fb_req(int fd, uint8_t incr, uint16_t w, uint16_t h)
 {
 	uint8_t msg[10];
@@ -195,6 +276,9 @@ int main(int argc, char **argv)
 	SDL_Renderer *ren = NULL;
 	SDL_Texture *tex = NULL;
 	uint8_t btn_mask = 0;
+	char *paste_buf = NULL;
+	size_t paste_len = 0, paste_pos = 0;
+	uint32_t last_paste_ms = 0;
 	int running = 1;
 
 	fd = connect_vnc(host, port);
@@ -300,16 +384,46 @@ int main(int argc, char **argv)
 			if (ev.type == SDL_QUIT) {
 				running = 0;
 			} else if (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) {
-				uint32_t xkey = sdl_key_to_x11(ev.key.keysym);
+				SDL_Keycode sym = ev.key.keysym.sym;
+				Uint16 mod = ev.key.keysym.mod;
+				int is_paste = (ev.type == SDL_KEYDOWN) &&
+					(((sym == SDLK_v) && (mod & KMOD_CTRL) && (mod & KMOD_SHIFT)) ||
+					 ((sym == SDLK_INSERT) && (mod & KMOD_SHIFT)));
 
-				if (xkey) {
-					uint8_t km[8];
+				if (is_paste) {
+					char *clip = SDL_GetClipboardText();
 
-					km[0] = 4;
-					km[1] = (ev.type == SDL_KEYDOWN) ? 1 : 0;
-					km[2] = 0; km[3] = 0;
-					put_be32(km + 4, xkey);
-					write_exact(fd, km, sizeof(km));
+					if (clip && clip[0] != '\0') {
+						size_t clen = strlen(clip);
+
+						free(paste_buf);
+						paste_buf = malloc(clen + 1);
+						if (paste_buf) {
+							memcpy(paste_buf, clip, clen + 1);
+							paste_len = clen;
+							paste_pos = 0;
+							last_paste_ms = 0;
+							release_guest_modifiers(fd);
+							send_client_cut_text(fd, paste_buf, paste_len);
+						}
+					}
+					if (clip)
+						SDL_free(clip);
+					continue;
+				}
+				if (paste_buf && paste_pos < paste_len) {
+					if (ev.type == SDL_KEYDOWN && sym == SDLK_ESCAPE) {
+						free(paste_buf);
+						paste_buf = NULL;
+						paste_len = paste_pos = 0;
+					}
+					continue;
+				}
+				{
+					uint32_t xkey = sdl_key_to_x11(ev.key.keysym);
+
+					if (xkey)
+						send_key(fd, xkey, (ev.type == SDL_KEYDOWN) ? 1 : 0);
 				}
 			} else if (ev.type == SDL_MOUSEMOTION ||
 				   ev.type == SDL_MOUSEBUTTONDOWN ||
@@ -341,10 +455,29 @@ int main(int argc, char **argv)
 			}
 		}
 
-		/* Poll VNC socket with 10ms timeout */
+		/* Drain clipboard paste queue smoothly without stalling framebuffer updates */
+		if (paste_buf && paste_pos < paste_len) {
+			uint32_t now = SDL_GetTicks();
+
+			if (last_paste_ms == 0 || (uint32_t)(now - last_paste_ms) >= 5U) {
+				unsigned char c = (unsigned char)paste_buf[paste_pos++];
+
+				if (c == '\r' && paste_pos < paste_len && paste_buf[paste_pos] == '\n')
+					paste_pos++;
+				inject_ascii_char(fd, c);
+				last_paste_ms = now;
+				if (paste_pos >= paste_len) {
+					free(paste_buf);
+					paste_buf = NULL;
+					paste_len = paste_pos = 0;
+				}
+			}
+		}
+
+		/* Poll VNC socket with 4ms timeout while pasting, 10ms idle */
 		{
 			fd_set rfds;
-			struct timeval tv = { 0, 10000 };
+			struct timeval tv = { 0, (paste_buf && paste_pos < paste_len) ? 4000 : 10000 };
 
 			FD_ZERO(&rfds);
 			FD_SET(fd, &rfds);
@@ -376,7 +509,8 @@ int main(int argc, char **argv)
 						if (enc == -223) { /* DesktopSize resize */
 							if (rw > 0 && rhg > 0 && rw <= 4096 && rhg <= 4096) {
 								fb_w = rw; fb_h = rhg;
-								free(fb);
+								free(paste_buf);
+	free(fb);
 								fb = calloc((size_t)fb_w * fb_h, 4);
 								SDL_DestroyTexture(tex);
 								tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888,
@@ -449,24 +583,39 @@ int main(int argc, char **argv)
 						read_exact(fd, rgb, 6);
 					}
 				} else if (mtype == 2) { /* Bell */
-				} else if (mtype == 3) { /* ServerCutText */
+				} else if (mtype == 3) { /* ServerCutText -> host clipboard */
 					uint8_t h[7];
 					uint32_t len;
 
-					read_exact(fd, h, 7);
+					if (read_exact(fd, h, 7) != 0)
+						break;
 					len = be32(h + 3);
-					while (len > 0) {
-						uint8_t skip[256];
-						size_t take = len > sizeof(skip) ? sizeof(skip) : len;
+					if (len > 0 && len <= 65536U) {
+						char *cbuf = malloc((size_t)len + 1U);
 
-						read_exact(fd, skip, take);
-						len -= (uint32_t)take;
+						if (cbuf) {
+							if (read_exact(fd, cbuf, len) == 0) {
+								cbuf[len] = '\0';
+								SDL_SetClipboardText(cbuf);
+							}
+							free(cbuf);
+						}
+					} else {
+						while (len > 0) {
+							uint8_t skip[256];
+							size_t take = len > sizeof(skip) ? sizeof(skip) : len;
+
+							if (read_exact(fd, skip, take) != 0)
+								break;
+							len -= (uint32_t)take;
+						}
 					}
 				}
 			}
 		}
 	}
 
+	free(paste_buf);
 	free(fb);
 	SDL_DestroyTexture(tex);
 	SDL_DestroyRenderer(ren);

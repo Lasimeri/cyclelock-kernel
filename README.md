@@ -3,7 +3,8 @@
 Minimal-diff integration of [`cyclelock-rng`](https://github.com/Lasimeri/cyclelock-rng) (ARAKM v2 active-silicon RNG keying + CycleLock real-time ChaCha20-Poly1305 / FIPS 202 SHA3-512 engine) into **Linux 7.3.10** (latest stable as of `2026-12-20`), engineered as:
 
 1. A **selectable CachyOS boot option** (`linux-cachyos-cyclelock`) via `cachyos/PKGBUILD` with **zero mass modification of the upstream kernel** (`12 files changed, 87 insertions(+), 9 deletions(-)` across the entire Linux `7.3.10` tree, with all logic isolated inside `security/cyclelock/`).
-2. A **non-destructive `8`-core / `16 GiB` memory-mapped QEMU/KVM VM launcher** (`scripts/launch-cachyos-vm.sh`) that maps your running host disk (`/dev/nvme1n1`) read-only through a file-backed QCOW2 copy-on-write overlay + `4 GiB` RAM `overlayfs` (`XFS ro,nouuid,norecovery`) so you can boot your live CachyOS OS on `linux-7.3.10-cyclelock` in a visible QEMU GUI window without restarting or writing a single byte to your host disk.
+2. A **zero-sudo, non-destructive `8`-core / `16 GiB` memory-mapped QEMU/KVM live CachyOS VM launcher** (`scripts/run-live-vm.sh`) that mounts your running host root read-only via VirtIO-9P beneath a `16 GiB` sparse file-backed `ext4` overlay disk (`build/cyclelock-vm-disk.img`, `0` writes to host NVMe) and auto-boots **KDE Plasma 6 Wayland with OpenGL 4.6** (`bochs-drm` `64 MiB` VRAM + `/dev/udmabuf` + Mesa `llvmpipe`, or automatic RTX hardware Virgl OpenGL when `qemu-hw-display-virtio-vga-gl` is installed) alongside a native SDL2 GUI window (`userspace/cyclelock-vncview`, `Ctrl+Shift+V` clipboard paste) and a host Konsole `/dev/hvc0` interactive copy/paste terminal.
+3. An optional block-device QCOW2 CoW launcher (`scripts/launch-cachyos-vm.sh`) for raw `/dev/nvme1n1` read-only overlay testing.
 
 ---
 
@@ -85,27 +86,32 @@ Only `12` upstream Linux `7.3.10` files are touched (`+87/-9` lines total = `0.0
 
 ---
 
-## Live QEMU/KVM Adversarial Verification Results (`linux-7.3.10-cyclelock` `#6`)
+## Live QEMU/KVM Adversarial Verification Results (`v1.0.0`, `linux-7.3.10-cyclelock` `#8`)
 
-Executed live in a real hardware-virtualized QEMU/KVM VM (`qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 1024M`) on `AMD Ryzen 7 5800X` with full `CONFIG_MEMCG=y`, `CONFIG_XFS_FS=y`, `CONFIG_BTRFS_FS=y`, `CONFIG_OVERLAY_FS=y`, `CONFIG_DRM_VIRTIO_GPU=y`, and `CONFIG_BLK_DEV_NVME=y` via `./scripts/verify-in-kvm.sh` (zero host reboot):
+Executed live in a real hardware-virtualized QEMU/KVM VM (`qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 1024M`) on `AMD Ryzen 7 5800X` with full `CONFIG_MEMCG=y`, `CONFIG_XFS_FS=y`, `CONFIG_BTRFS_FS=y`, `CONFIG_OVERLAY_FS=y`, `CONFIG_DRM_BOCHS=y`, `CONFIG_DRM_VIRTIO_GPU=y`, `CONFIG_DRM_FBDEV_EMULATION=y`, `CONFIG_UDMABUF=y`, `CONFIG_INPUT_UINPUT=y`, and `CONFIG_BLK_DEV_NVME=y` via `./scripts/verify-in-kvm.sh` (zero host reboot):
 
 | Test ID | Adversarial / Functional Check | `cyclelock.mode=optin` | `cyclelock.mode=all lockdown=1` |
 | :--- | :--- | :---: | :---: |
-| **T0--T1** | `/dev/cyclelock`, FIPS 202 `SHA3-512` + RFC 8439 `ChaCha20-Poly1305` + AVX2 KAT, Golay `[24,12,8]`, SP 800-90B (`RCT=2`, `APT<=3`, `stuck=0`), syscall kstack draws (`+4,102`), sched steps (`>1,900`) | **PASS** | **PASS** |
-| **T2** | In-kernel zero-plaintext masked 64-bit `CycleLock` ALU (`+`, `-`, `neg`, Beaver `*`, Goubin A2B/B2A `^` + Poly1305, `320` ops) | **PASS** (`199,500 cyc`) | **PASS** |
-| **T3** | `64`-page (`256 KiB`) private DATA RAM encryption + raw physical RAM audit without decrypting | **PASS** (`0/32768` hits, `H1_mean=7.955 b/B`, `256/256` uniq) | **PASS** (`0/32768` hits, `H1_mean=7.955 b/B`) |
-| **T4** | Active-silicon epoch ratchet (`epoch 1 -> 2`), in-place rekey of `64/64` sealed pages without mapping plaintext | **PASS** (`30.6M cyc`, `gen 1 -> 65`) | **PASS** (`30.9M cyc`, `gen 1 -> 65`) |
-| **T5** | Transparent `64`-page `#PF` Poly1305-verified ChaCha20 decryption recovery | **PASS** (`32,768/32,768` exact) | **PASS** (`32,768/32,768` exact) |
-| **T6** | **Standalone ELF `.text` executable CPU instruction-page privatization & encryption + raw RAM opcode audit + direct CPU execution** | **PASS** (`0` opcode hits, `H1=7.955 b/B`, bit-exact execution) | **PASS** (`0` opcode hits, `H1=7.961 b/B`, bit-exact execution) |
+| **T0--T1** | `/dev/cyclelock`, FIPS 202 `SHA3-512` + RFC 8439 `ChaCha20-Poly1305` + AVX2 KAT, Golay `[24,12,8]`, SP 800-90B (`RCT=2`, `APT<=3`, `stuck=0`), syscall kstack draws (`+4,102`), sched steps (`>1,700`) | **PASS** | **PASS** |
+| **T2** | In-kernel zero-plaintext masked 64-bit `CycleLock` ALU (`+`, `-`, `neg`, Beaver `*`, Goubin A2B/B2A `^` + Poly1305, `320` ops) | **PASS** (`206,644 cyc`) | **PASS** |
+| **T3** | `64`-page (`256 KiB`) private DATA RAM encryption + raw physical RAM audit without decrypting | **PASS** (`0/32768` hits, `H1_mean=7.955 b/B`, `256/256` uniq) | **PASS** (`0/32768` hits, `H1_mean=7.955 b/B`, `256/256` uniq) |
+| **T4** | Active-silicon epoch ratchet (`epoch 1 -> 2`), in-place rekey of `64/64` sealed pages without mapping plaintext | **PASS** (`31.5M cyc`, `gen 1 -> 65`) | **PASS** (`32.4M cyc`, `gen 1 -> 65`) |
+| **T5** | Transparent `64`-page `#PF` Poly1305-verified ChaCha20 decryption recovery | **PASS** (`32,768/32,768` exact, `248,625 cyc/page`) | **PASS** (`32,768/32,768` exact, `250,247 cyc/page`) |
+| **T6** | **Standalone ELF `.text` executable CPU instruction-page privatization & encryption + raw RAM opcode audit + direct CPU execution** | **PASS** (`0` opcode hits, `H1=7.952 b/B`, bit-exact execution) | **PASS** (`0` opcode hits, `H1=7.951 b/B`, bit-exact execution) |
 | **T7** | **Adversarial 1-bit ELF `.text` code-injection tamper** -> Poly1305 catch BEFORE execution | **PASS** (`SIGKILL`, `tamper_kills 0->1`) | **PASS** (`SIGKILL`, `tamper_kills 0->1`) |
-| **T8** | Context-switch hook (`cyclelock_sched_switch` + `cyclelock_sched_post_switch`) automatic dormant RAM sealing during sleep | **PASS** (`is_sealed=1`, `H1=7.961 b/B`) | **PASS** (`is_sealed=1`, `H1=7.957 b/B`) |
+| **T8** | Context-switch hook (`cyclelock_sched_switch` + `cyclelock_sched_post_switch`) automatic dormant RAM sealing during sleep | **PASS** (`is_sealed=1`, `0` hits) | **PASS** (`is_sealed=1`, `H1=7.957 b/B`) |
 | **T9** | `fork()` across sealed pages + **4-thread SMP concurrent seal & `#PF` fault race stress** | **PASS** (`0` deadlocks, `0` corruption) | **PASS** (`0` deadlocks, `0` corruption) |
 | **T10** | Cross-process memory attacks (`ptrace`, `/proc/pid/mem`, `process_vm_readv`) even as UID 0 root | **PASS** (`EPERM`/`EACCES`/`EPERM`) | **PASS** (`EPERM`/`EACCES`/`EPERM`) |
 | **T11** | **Adversarial 1-bit physical DATA RAM tamper** -> Poly1305 page wipe + `SIGKILL` | **PASS** (`SIGKILL`, `tamper_kills 1->2`) | **PASS** (`SIGKILL`, `tamper_kills 1->2`) |
 | **T12** | Adversarial malformed / kernel-VA / overflow / OOB / zero-mask / NULL IOCTL fuzzing | **PASS** (`0` panics/oops) | **PASS** (`0` panics/oops) |
 | **T13** | Unmodified standalone ELF binary (`/bin/standalone_worker`) launched under `cyclelock-exec` | **PASS** (`0x3917f09659432746`) | **PASS** (`0x3917f09659432746`) |
-| **T14** | `20`-run interleaved `4 KiB` page seal + `#PF` decrypt spread (`3.8 GHz` invariant TSC) | **PASS** (`235,914`--`245,982 cyc` med seal) | **PASS** (seal med `245,443`, `#PF` med `246,821` cyc; `~65 us/page`) |
-| **Kernel Health** | Total Assertions / Kernel Warnings / RSS Leaks / RCU Stalls | **`PASS=28 FAIL=0`**, `0` warnings, `0` RSS errors | **`PASS=28 FAIL=0`**, `0` warnings, `0` RSS errors (`1,997` sealed, `307` code pages) |
+| **T14** | `20`-run interleaved `4 KiB` page seal + `#PF` decrypt spread (`3.8 GHz` invariant TSC) | **PASS** (seal med `244,375`, `#PF` med `247,783` cyc) | **PASS** (seal med `267,612`, `#PF` med `262,706` cyc) |
+| **Kernel Health** | Total Assertions / Kernel Warnings / RSS Leaks / RCU Stalls | **`PASS=28 FAIL=0`**, `0` warnings (`1,839` sealed, `271` code pages) | **`PASS=28 FAIL=0`**, `0` warnings (`1,881` sealed, `261` code pages) |
+
+### Live Interactive Desktop Endurance Soak (`linux-7.3.10-cyclelock` `#8`)
+
+* **Workload:** Full CachyOS desktop running **KDE Plasma `6.8.4` Wayland + OpenGL `4.6` Core Profile** (`Mesa 26.3.2` `llvmpipe` via `/dev/udmabuf` + `bochs-drm` `64 MiB` atomic KMS, `8` vCPUs, `16 GiB` `memfd` RAM, RO 9p host root + `16 GiB` sparse `ext4` overlay disk).
+* **Measured Duration & Health:** **`2h 57m 37s`** continuous runtime (`[10654.160683] reboot: Power down`, exit code `0`, `0` kernel `BUG:`, `0` `WARNING:`, `0` `Oops`, `0` RCU stalls, `0` OOMs, `0` host disk mutations).
 
 ---
 
@@ -118,24 +124,27 @@ make -C userspace all tcc
 ./scripts/verify-in-kvm.sh
 ```
 
-### 2. Boot Your Live Running CachyOS System Inside an 8-Core / 16 GiB RAM Visible QEMU GUI Window (Non-Destructive)
+### 2. Boot Your Live Running CachyOS System Inside an 8-Core / 16 GiB RAM OpenGL QEMU GUI Window (Zero Sudo, Zero Host Writes)
 
-Maps `/dev/nvme1n1` read-only behind a RAM-backed QCOW2 Copy-on-Write file (`/dev/shm/cyclelock-host-disk.qcow2`, plus QEMU `-snapshot`) and boots your actual CachyOS root filesystem via an XFS `ro,nouuid,norecovery` + `4 GiB` RAM `overlayfs` initramfs on `linux-7.3.10-cyclelock` (`0` bytes ever written to your host NVMe; NVIDIA services/configs masked in RAM overlay so `virtio-vga` boots without GPU passthrough):
+Mounts host `/` read-only via VirtIO-9P beneath a `16 GiB` sparse file-backed `ext4` overlay (`build/cyclelock-vm-disk.img`), whites out host NVIDIA GLVND/GBM ICDs inside the VM overlay only, auto-starts **KDE Plasma 6 Wayland (OpenGL 4.6)** inside the SDL2 QEMU window (`Ctrl+Shift+V` / `Shift+Insert` pastes your host clipboard directly), and opens a companion host Konsole terminal connected to `/dev/hvc0` (`build/vm-tty.sock`) for full native bidirectional copy/paste:
 
 ```sh
-# One-time install of lightweight QEMU GUI + VirtIO display plugins (~120 KiB total):
-sudo pacman -S --needed qemu-ui-gtk qemu-ui-sdl qemu-hw-display-virtio-vga qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci
+# Launch 8-core / 16 GiB RAM OpenGL KDE VM (opt-in mode; pass --all for global Blackbox):
+./scripts/run-live-vm.sh
 
-# Launch visible 8-core / 16 GiB RAM memory-mapped QEMU window (opt-in mode; pass --all for global Blackbox):
-sudo -E ./scripts/launch-cachyos-vm.sh
+# Optional: enable host GPU Virgl hardware OpenGL (auto-detected by run-live-vm.sh):
+sudo pacman -S --needed qemu-hw-display-virtio-vga-gl qemu-ui-sdl qemu-ui-egl-headless
 ```
 
-Inside the running VM, inspect live CycleLock telemetry or wrap any binary:
+Inside the VM Konsole terminal (`/dev/hvc0`) or KDE Plasma terminal:
 
 ```sh
 cyclelockctl status
 cyclelockctl alu
 cyclelock-exec -- /usr/bin/your-app
+start-kde-vm     # Restart KDE Plasma 6 OpenGL on QEMU display (tty1) from Konsole
+diag-kde-vm      # Inspect DRM / /dev/udmabuf / EGL / KWin journal
+cyclelock-vm-ctl verify
 ```
 
 ### 3. Install as a Selectable CachyOS GRUB Boot Option (Beside Stock `linux-cachyos`)
@@ -155,9 +164,9 @@ sudo grub-mkconfig -o /boot/grub/grub.cfg
 * `security/cyclelock/`: Self-contained Linux `7.3.10` LSM & encryption subsystem (`Kconfig`, `Makefile`, `cl_internal.h`, `cl_crypto.c`, `cl_chacha20_avx2.c`, `cl_golay.c`, `cl_silicon.c`, `cl_exec.c`, `cl_mm.c`, `cl_lsm.c`).
 * `include/linux/cyclelock.h`, `include/uapi/linux/cyclelock.h`: Kernel hook declarations and `/dev/cyclelock` IOCTL UAPI.
 * `patches/cyclelock-linux-7.3.10.patch`: Exact `12`-file (`+87/-9` lines) surgical patch for stock Linux `7.3.10`.
-* `userspace/`: `cyclelockctl.c`, `cyclelock-exec.c`, `cyclelock-verify.c`, `standalone_worker.c`, `Makefile` (GCC + TCC `-Wall -Werror`).
+* `userspace/`: `cyclelockctl.c`, `cyclelock-exec.c`, `cyclelock-verify.c`, `standalone_worker.c`, `cyclelock-vncview.c` (native SDL2 RFB 3.8 GUI viewer with clipboard paste), `cyclelock-vm-ctl.c` (VM-overlay-only `cyclelock-kde.service` dispatcher), `Makefile` (GCC `-O2 -Wall -Wextra -Werror` + TCC `-Wall -Werror`).
 * `cachyos/`: `PKGBUILD` (`linux-cachyos-cyclelock` + headers), `config.cyclelock`, `linux-cachyos-cyclelock.preset`.
-* `scripts/`: `apply-to-kernel.sh`, `verify-in-kvm.sh`, `build-vm-overlay-initrd.sh`, `launch-cachyos-vm.sh`, `install-cachyos-boot.sh`.
+* `scripts/`: `apply-to-kernel.sh`, `verify-in-kvm.sh`, `build-vm-live-disk-initrd.sh`, `run-live-vm.sh`, `probe-kwin-opengl.sh`, `build-vm-overlay-initrd.sh`, `launch-cachyos-vm.sh`, `install-cachyos-boot.sh`.
 
 ## License
 
